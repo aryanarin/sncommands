@@ -1252,7 +1252,15 @@ var snPageGate = (function() {
                 source: 'SN_COMMANDS_EXEC',
                 script: cmd.script,
                 name:   cmd.name,
-                id:     cmd.id
+                id:     cmd.id,
+                // The dock only lives in the top frame. In classic UI the record
+                // form, g_form and the open list all live inside the #gsft_main
+                // iframe (a different frame), so running the command in frame 0
+                // would miss them and record-aware commands would silently do
+                // nothing. This flag tells the background worker to resolve the
+                // frame that actually holds the ServiceNow form and run there,
+                // falling back to the top frame on Polaris/workspace (single frame).
+                resolveFrame: true
             });
             if (p && typeof p.catch === 'function') {
                 p.catch(function(e) { console.error('[SN Commands] Pinned command failed:', cmd.name, e); });

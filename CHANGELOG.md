@@ -2,6 +2,33 @@
 
 All notable changes to this project are documented here.
 
+## [4.9.0]
+### Fixed
+- **Pinned commands now run reliably on every ServiceNow UI.** Clicking a
+  pinned command from the dock previously ran its script in the page's top
+  frame only. In the classic UI the record form, `g_form` and the open list
+  all live inside the `#gsft_main` iframe, so record-aware commands (copysysid,
+  sysinfo, email, sowview, …) either did nothing or only partly worked. The
+  background worker now probes every frame, scores each by how much ServiceNow
+  form context it exposes, and runs the command in the single best frame —
+  falling back to the top frame on Next Experience / workspace, where the whole
+  app is already in one frame. The popup and settings "▶ Run" buttons use the
+  same frame resolution, so trying a command out behaves exactly like running
+  it from the dock.
+
+### Added
+- **Tags (command groups).** A command can now carry any number of
+  comma-separated tags (edited in the popup or the settings page). A tag bar
+  under the search box lets you pin a whole set at once: click a tag to make a
+  **clean switch** (unpin everything, then pin only that tag's commands) so your
+  ServiceNow page shows exactly the commands for the tickets you're working.
+  Click an already-active tag to unpin just that set, or **Shift+click** a tag
+  to add it on top of the current pins without clearing them.
+- **Unpin all.** A one-click button in the tag bar clears every pin for a clean
+  page. Each tag chip shows how many of its commands are currently pinned.
+- Tags are shown as small chips on each command row and are searchable. They
+  carry through import/export alongside the existing pin state.
+
 ## [4.8.4]
 ### Added
 - **Pinned command dock on ServiceNow pages.** Every command row in the popup

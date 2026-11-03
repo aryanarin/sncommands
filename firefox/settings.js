@@ -169,6 +169,27 @@ function save(cb) {
   chrome.storage.local.set({ snCommands: commands }, cb);
 }
 
+// ── Tags ────────────────────────────────────────────────────────────────────
+// A command can belong to any number of tags, used to pin/unpin whole sets of
+// commands at once. Kept in step with popup.js.
+function cmdTags(cmd) {
+  if (!cmd || !Array.isArray(cmd.tags)) return [];
+  const seen = new Set();
+  const out = [];
+  cmd.tags.forEach(t => {
+    const s = String(t == null ? '' : t).trim();
+    if (!s) return;
+    const k = s.toLowerCase();
+    if (seen.has(k)) return;
+    seen.add(k);
+    out.push(s);
+  });
+  return out;
+}
+function parseTags(raw) {
+  return cmdTags({ tags: String(raw || '').split(',') });
+}
+
 // ── Bulk bar ──────────────────────────────────────────────────────────────────
 function updateBulkBar() {
   const n = selectedIds.size;
@@ -258,6 +279,18 @@ function renderList() {
     hintEl.textContent = cmd.hint || '—';
     body.appendChild(nameEl);
     body.appendChild(hintEl);
+    const tags = cmdTags(cmd);
+    if (tags.length) {
+      const tagsEl = document.createElement('div');
+      tagsEl.className = 'cmd-item-tags';
+      tags.forEach(t => {
+        const tEl = document.createElement('span');
+        tEl.className = 'cmd-item-tag';
+        tEl.textContent = '#' + t;
+        tagsEl.appendChild(tEl);
+      });
+      body.appendChild(tagsEl);
+    }
     body.addEventListener('click', () => selectCommand(cmd.id));
 
     // Pin
@@ -336,6 +369,23 @@ function buildEditor(cmd) {
   orderGroup.append(orderLbl, orderInput);
 
   fieldRow.append(nameGroup, hintGroup, orderGroup);
+
+  // Tags row — comma-separated groups for pinning sets of commands at once.
+  const tagsRow = document.createElement('div');
+  tagsRow.className = 'field-row';
+  const tagsGroup = document.createElement('div');
+  tagsGroup.className = 'field-group';
+  const tagsLbl = document.createElement('div');
+  tagsLbl.className = 'field-label';
+  tagsLbl.textContent = 'Tags (comma-separated)';
+  const tagsInput = document.createElement('input');
+  tagsInput.className   = 'field-input';
+  tagsInput.id          = 'fieldTags';
+  tagsInput.value       = cmd ? cmdTags(cmd).join(', ') : '';
+  tagsInput.placeholder = 'e.g. tickets, triage';
+  tagsInput.title       = 'Group commands so you can pin/unpin a whole set at once';
+  tagsGroup.append(tagsLbl, tagsInput);
+  tagsRow.appendChild(tagsGroup);
 
   // ── Script section ──────────────────────────────────────────────────────
   const scriptSection = document.createElement('div');
@@ -436,7 +486,7 @@ function buildEditor(cmd) {
 
   actionBar.append(actionLeft, actionRight);
 
-  rightPanel.append(fieldRow, scriptSection, actionBar);
+  rightPanel.append(fieldRow, tagsRow, scriptSection, actionBar);
   if (!cmd) setTimeout(() => nameInput.focus(), 50);
 
   // ── Mount CodeMirror ────────────────────────────────────────────────────
@@ -603,7 +653,8 @@ function buildEditor(cmd) {
       order: orderInput.value.trim() !== '' ? parseInt(orderInput.value, 10) : null,
       createdAt: Date.now(),
       uses: 0,
-      pinned: false
+      pinned: false,
+      tags: cmd ? cmdTags(cmd) : []
     };
     commands.push(newCmd);
     activeId = newCmd.id;
@@ -623,6 +674,7 @@ function buildEditor(cmd) {
     const script = getScript().trim();
     const orderVal = orderInput.value.trim();
     const order  = orderVal !== '' ? parseInt(orderVal, 10) : null;
+    const tags   = parseTags(tagsInput.value);
 
     nameInput.classList.remove('error');
     if (!name)   { nameInput.classList.add('error'); nameInput.focus(); return; }
@@ -633,10 +685,10 @@ function buildEditor(cmd) {
 
     if (activeId) {
       const idx = commands.findIndex(c => c.id === activeId);
-      if (idx !== -1) commands[idx] = { ...commands[idx], name, hint, script, order, updatedAt: Date.now() };
+      if (idx !== -1) commands[idx] = { ...commands[idx], name, hint, script, order, tags, updatedAt: Date.now() };
     } else {
       const newId = Date.now() + '';
-      commands.push({ id: newId, name, hint, script, order, createdAt: Date.now(), uses: 0, pinned: false });
+      commands.push({ id: newId, name, hint, script, order, tags, createdAt: Date.now(), uses: 0, pinned: false });
       activeId = newId;
     }
     save(() => {
@@ -957,6 +1009,7 @@ async function runScript(script, name, id) {
       source:  'SN_COMMANDS_EXEC_TAB',
       tabId:   tab.id,
       frameId: 0,
+      resolveFrame: true,
       script,
       name,
       id

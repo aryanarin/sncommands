@@ -430,6 +430,73 @@ function runInTab({ tabId, frameId, script, id }, sendResponse) {
     });
 }
 
+// ── Frame resolution for pinned commands ─────────────────────────────────────
+// The pinned dock lives in the top frame only. On classic UI the record form,
+// g_form and the open list all live inside the #gsft_main iframe, so executing
+// a command in frame 0 misses them entirely — the reported "partial / no
+// execution" bug. On Polaris / Agent Workspace there is no such iframe and
+// everything is in the top frame.
+//
+// To work on both, probe every frame of the tab (ISOLATED world, cheap and
+// side-effect free) and score each one by how much ServiceNow form context it
+// exposes. The single highest-scoring frame is where the command runs, so a
+// command never double-fires across frames. If probing finds nothing useful we
+// fall back to the top frame, which is correct for Polaris and harmless
+// otherwise.
+function probeFrameContext() {
+    // Runs in each frame's MAIN world so it can see g_form / GlideList2, which
+    // are page globals not visible from the content-script (ISOLATED) world.
+    var score = 0;
+    try { if (typeof g_form !== 'undefined' && g_form) score += 100; } catch (e) {}
+    try {
+        if (typeof g_form !== 'undefined' && g_form && g_form.getUniqueValue &&
+            g_form.getUniqueValue()) score += 50;
+    } catch (e) {}
+    try { if (typeof GlideList2 !== 'undefined') score += 20; } catch (e) {}
+    try {
+        var href = decodeURIComponent(location.href || '');
+        if (/\/[a-z0-9_]+\.do/i.test(href)) score += 10;
+        if (/sys_id[=%]/i.test(href)) score += 10;
+    } catch (e) {}
+    try {
+        // A classic frameset top frame hosting #gsft_main is NOT where the form
+        // is — the form is in the child frame, which will out-score this.
+        if (document.querySelector('#gsft_main')) score += 1;
+    } catch (e) {}
+    return score;
+}
+
+async function resolveFormFrameId(tabId) {
+    try {
+        const results = await chrome.scripting.executeScript({
+            target: { tabId, allFrames: true },
+            world:  'MAIN',
+            func:   probeFrameContext
+        });
+        let best = null;
+        for (const r of (results || [])) {
+            const s = typeof r.result === 'number' ? r.result : 0;
+            if (s <= 0) continue;
+            if (!best || s > best.score) best = { frameId: r.frameId, score: s };
+        }
+        return best ? best.frameId : 0;
+    } catch (err) {
+        // Probing can fail on a frame mid-navigation or without host permission;
+        // the top frame is the safe default.
+        console.warn('[SN Commands] frame probe failed, using top frame:', err && err.message);
+        return 0;
+    }
+}
+
+async function runResolved({ tabId, script, id }, sendResponse) {
+    if (!tabId) {
+        sendResponse({ ok: false, error: 'No target tab' });
+        return;
+    }
+    const frameId = await resolveFormFrameId(tabId);
+    runInTab({ tabId, frameId, script, id }, sendResponse);
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || !msg.source) return false;
 
@@ -441,6 +508,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     // From popup.js / settings.js — the caller already resolved the tab.
     if (msg.source === 'SN_COMMANDS_EXEC_TAB') {
+        // Popup/settings run from outside the page and can't know whether the
+        // form is in the top frame (Polaris) or the #gsft_main child (classic),
+        // so they ask the worker to resolve it. (Backwards compatible: without
+        // the flag it runs in the given frame, defaulting to the top.)
+        if (msg.resolveFrame) {
+            runResolved({ tabId: msg.tabId, script: msg.script, id: msg.id }, sendResponse);
+            return true;
+        }
         runInTab({ tabId: msg.tabId, frameId: msg.frameId, script: msg.script, id: msg.id }, sendResponse);
         return true;
     }
@@ -448,8 +523,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     // From content.js (the palette) — a content script can't see its own tabId,
     // so it comes off the sender instead.
     if (msg.source === 'SN_COMMANDS_EXEC') {
+        const tabId = sender.tab && sender.tab.id;
+        // The pinned dock sets resolveFrame: it runs from the top frame but the
+        // target form may live in a child (#gsft_main) frame. Find the right
+        // frame first. The palette doesn't set it — it's already injected in the
+        // frame the user triggered it from, so sender.frameId is correct.
+        if (msg.resolveFrame) {
+            runResolved({ tabId, script: msg.script, id: msg.id }, sendResponse);
+            return true;
+        }
         runInTab({
-            tabId:   sender.tab && sender.tab.id,
+            tabId:   tabId,
             frameId: sender.frameId || 0,
             script:  msg.script,
             id:      msg.id
